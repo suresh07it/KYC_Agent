@@ -1,0 +1,8 @@
+com\kycagent\KycAgentApplication.class
+com\kycagent\service\KycService$PolicyQuery.class
+com\kycagent\service\KycService.class
+com\kycagent\model\KycResponse$KycResponseBuilder.class
+com\kycagent\model\KycResponse.class
+com\kycagent\model\KycRequest.class
+com\kycagent\model\KycRequest$KycRequestBuilder.class
+com\kycagent\controller\KycController.class

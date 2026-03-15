@@ -1,0 +1,47 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+
+  ollama-init:
+    image: ollama/ollama:latest
+    depends_on:
+      - ollama
+    volumes:
+      - ollama_models:/root/.ollama
+    entrypoint: ["/bin/sh", "-lc"]
+    command: >
+      'sleep 3 &&
+      ollama pull llama3.2:latest &&
+      ollama pull nomic-embed-text:latest'
+
+  kyc-agent:
+    build:
+      context: ./KYC-agent
+    depends_on:
+      - ollama
+      - ollama-init
+    environment:
+      - SPRING_AI_OLLAMA_BASE_URL=http://ollama:11434
+      - SPRING_AI_OLLAMA_CHAT_OPTIONS_MODEL=llama3.2:latest
+      - SPRING_AI_OLLAMA_EMBEDDING_OPTIONS_MODEL=nomic-embed-text:latest
+      - SERVER_PORT=8081
+    ports:
+      - "8081:8081"
+
+  kyc-ui:
+    build:
+      context: ./KYCUI
+    environment:
+      - VITE_API_BASE_URL=http://localhost:8081
+    ports:
+      - "5173:80"
+    depends_on:
+      - kyc-agent
+
+volumes:
+  ollama_models:
+
