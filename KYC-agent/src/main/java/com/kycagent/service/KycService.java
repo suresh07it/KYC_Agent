@@ -2,7 +2,12 @@ package com.kycagent.service;
 
 import com.kycagent.model.KycRequest;
 import com.kycagent.model.KycResponse;
+import com.kycagent.persistence.CustomerRiskProfile;
+import com.kycagent.persistence.CustomerRiskProfileRepository;
+import com.kycagent.persistence.KycDecisionEvent;
+import com.kycagent.persistence.KycDecisionEventRepository;
 import jakarta.annotation.PostConstruct;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -13,7 +18,9 @@ import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.UUID;
 import java.util.stream.Collectors;
+import java.time.Instant;
 
 import org.springframework.context.annotation.Bean;
 import java.util.function.Function;
@@ -24,10 +31,20 @@ public class KycService {
     private final ChatClient chatClient;
     private final SimpleVectorStore vectorStore;
     private final Environment environment;
+    private final CustomerRiskProfileRepository customerRiskProfileRepository;
+    private final KycDecisionEventRepository kycDecisionEventRepository;
 
-    public KycService(ChatClient.Builder chatClientBuilder, EmbeddingModel embeddingModel, Environment environment) {
+    public KycService(
+            ChatClient.Builder chatClientBuilder,
+            EmbeddingModel embeddingModel,
+            Environment environment,
+            CustomerRiskProfileRepository customerRiskProfileRepository,
+            KycDecisionEventRepository kycDecisionEventRepository
+    ) {
         this.vectorStore = new SimpleVectorStore(embeddingModel);
         this.environment = environment;
+        this.customerRiskProfileRepository = customerRiskProfileRepository;
+        this.kycDecisionEventRepository = kycDecisionEventRepository;
         this.chatClient = chatClientBuilder
                 .defaultSystem("You are a KYC ROBOT. " +
                         "Task: Search policies and generate JSON analysis. " +
@@ -107,11 +124,56 @@ public class KycService {
             com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
             // Be lenient with types (e.g., allow float to int conversion)
             mapper.configure(com.fasterxml.jackson.databind.DeserializationFeature.ACCEPT_FLOAT_AS_INT, true);
-            return mapper.readValue(cleanedJson, KycResponse.class);
+            KycResponse response = mapper.readValue(cleanedJson, KycResponse.class);
+            persistKycResult(request, response);
+            return response;
         } catch (Exception e) {
             System.err.println("AI Error Details: " + e.getMessage());
             return createErrorResponse("AI processing failed. Error: " + e.getMessage());
         }
+    }
+
+    private void persistKycResult(KycRequest request, KycResponse response) {
+        try {
+            String customerId = request.getDocumentNumber();
+            if (customerId == null || customerId.isBlank()) {
+                customerId = request.getName();
+            }
+            if (customerId == null || customerId.isBlank()) {
+                customerId = "UNKNOWN";
+            }
+
+            String riskTier = riskTier(response.getRiskScore());
+            com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            String alertsJson = mapper.writeValueAsString(response.getAlerts());
+            String responseJson = mapper.writeValueAsString(response);
+
+            customerRiskProfileRepository.save(CustomerRiskProfile.builder()
+                    .customerId(customerId)
+                    .riskScore(response.getRiskScore())
+                    .riskTier(riskTier)
+                    .amlPassed(response.isAmlCheckPassed())
+                    .documentVerified(response.isDocumentVerified())
+                    .identityValidated(response.isIdentityValidated())
+                    .summary(response.getSummary())
+                    .alertsJson(alertsJson)
+                    .updatedAt(Instant.now())
+                    .build());
+
+            kycDecisionEventRepository.save(KycDecisionEvent.builder()
+                    .eventId(UUID.randomUUID().toString())
+                    .customerId(customerId)
+                    .responseJson(responseJson)
+                    .createdAt(Instant.now())
+                    .build());
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String riskTier(int riskScore) {
+        if (riskScore >= 70) return "HIGH";
+        if (riskScore >= 40) return "MEDIUM";
+        return "LOW";
     }
 
     private String cleanJson(String raw) {
